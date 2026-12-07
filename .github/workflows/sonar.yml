@@ -21,7 +21,8 @@ jobs:
     if: |
       (
         github.repository_owner == 'asi-alliance' ||
-        github.repository_owner == 'singnet'
+        github.repository_owner == 'singnet' ||
+        github.repository_owner == 'BGI-Foundry'
       ) &&
       (
         github.event_name != 'pull_request' ||
