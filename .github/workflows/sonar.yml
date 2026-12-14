@@ -102,7 +102,7 @@ jobs:
               echo "${delimiter}"
             } >> "$GITHUB_ENV"
 
-            printf '%s\n' "$message"
+            echo "Sonar security gate FAILED. Details sent to internal logging."
             exit 1
           }
 
