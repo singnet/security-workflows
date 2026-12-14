@@ -57,7 +57,7 @@ jobs:
           OPENSEARCH_URL: ${{ secrets.OPENSEARCH_URL }}
 
       - name: Install Sonar Scanner
-        if: github.repository != 'singnet/Omega' || github.event_name != 'pull_request'
+        if: github.repository != 'BGI-Foundry/Omega' || github.event_name != 'pull_request'
         run: |
           sudo apt-get update
           sudo apt-get install -y unzip
@@ -67,7 +67,7 @@ jobs:
 
       - name: Run SonarQube Scan
         id: sonar
-        if: github.repository != 'singnet/Omega' || github.event_name != 'pull_request'
+        if: github.repository != 'BGI-Foundry/Omega' || github.event_name != 'pull_request'
         continue-on-error: true
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -82,7 +82,7 @@ jobs:
 
       # Special security gate for Omega PRs only.
       - name: Check Omega vulnerabilities (BLOCKER / CRITICAL)
-        if: github.repository == 'singnet/Omega' && github.event_name == 'pull_request'
+        if: github.repository == 'BGI-Foundry/Omega' && github.event_name == 'pull_request'
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
