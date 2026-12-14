@@ -90,20 +90,41 @@ jobs:
           set -euo pipefail
 
           fail_gate() {
-            local event="$1"
-            local message="$2"
-            local delimiter="SONAR_GATE_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-
-            {
-              echo "event_type=${event}"
-              echo "severity=high"
-              echo "error_text<<${delimiter}"
-              printf '%s\n' "$message"
-              echo "${delimiter}"
-            } >> "$GITHUB_ENV"
-
-            echo "Sonar security gate FAILED. Details sent to internal logging."
-            exit 1
+              local event="$1"
+              local message="$2"
+              local delimiter="SONAR_GATE_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          
+              {
+                echo "event_type=${event}"
+                echo "severity=high"
+                echo "error_text<<${delimiter}"
+                printf '%s\n' "$message"
+                echo "${delimiter}"
+              } >> "$GITHUB_ENV"
+          
+              {
+                echo "## SonarQube Security Gate"
+                echo ""
+                echo "**Status:** FAILED"
+                echo ""
+                echo "**Repository:** ${GITHUB_REPOSITORY}"
+                echo "**Project:** ${PROJECT_KEY:-unknown}"
+                echo ""
+          
+                if [[ "$event" == "sonar_security_gate_failed" ]]; then
+                  echo "**Reason:** Unresolved BLOCKER / CRITICAL vulnerabilities found."
+                  echo ""
+                  echo "**Findings:** ${ISSUE_COUNT:-unknown}"
+                else
+                  echo "**Reason:** Technical error during SonarQube security check."
+                fi
+          
+                echo ""
+                echo "**Action required:** Check the SonarQube report in the #security channel for details and resolve the reported findings."
+              } >> "$GITHUB_STEP_SUMMARY"
+          
+              echo "Sonar security gate FAILED. Details sent to internal logging."
+              exit 1
           }
 
           # Get the trusted project configuration from main,
@@ -207,6 +228,17 @@ jobs:
 
           echo "No unresolved BLOCKER or CRITICAL vulnerabilities found."
           echo "Omega security gate passed."
+          
+          {
+            echo "## SonarQube Security Gate"
+            echo ""
+            echo "**Status:** PASSED"
+            echo ""
+            echo "**Repository:** ${GITHUB_REPOSITORY}"
+            echo "**Project:** ${PROJECT_KEY}"
+            echo ""
+            echo "No unresolved BLOCKER or CRITICAL vulnerabilities found."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Analyze Sonar result
         id: analyze
