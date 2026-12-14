@@ -210,7 +210,7 @@ jobs:
 
       - name: Analyze Sonar result
         id: analyze
-        if: always() && (github.repository != 'singnet/Omega' || github.event_name != 'pull_request')
+        if: always() && (github.repository != 'BGI-Foundry/Omega' || github.event_name != 'pull_request')
         run: |
           if [ "${{ steps.sonar.outcome }}" != "failure" ]; then
             echo "event_type=none" >> "$GITHUB_ENV"
