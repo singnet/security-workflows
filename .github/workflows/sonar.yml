@@ -1,3 +1,4 @@
+
 name: Central Sonar Workflow
 
 on:
@@ -42,6 +43,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Initialize Sonar event
+        run: echo "event_type=none" >> "$GITHUB_ENV"
+
       - name: Debug secrets
         run: |
           echo "SONAR_HOST_URL length=${#SONAR_HOST_URL}"
@@ -53,63 +57,211 @@ jobs:
           OPENSEARCH_URL: ${{ secrets.OPENSEARCH_URL }}
 
       - name: Install Sonar Scanner
+        if: github.repository != 'singnet/Omega' || github.event_name != 'pull_request'
         run: |
           sudo apt-get update
           sudo apt-get install -y unzip
           curl -sSLo sonar.zip https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-8.5.0.16571-linux-x64.zip
           unzip sonar.zip
-          echo "$PWD/sonar-scanner-8.5.0.16571-linux-x64/bin" >> $GITHUB_PATH
+          echo "$PWD/sonar-scanner-8.5.0.16571-linux-x64/bin" >> "$GITHUB_PATH"
 
       - name: Run SonarQube Scan
         id: sonar
+        if: github.repository != 'singnet/Omega' || github.event_name != 'pull_request'
         continue-on-error: true
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
           set -o pipefail
+
           sonar-scanner \
-            -Dsonar.host.url=${{ secrets.SONAR_HOST_URL }} \
-            -Dsonar.login=${{ secrets.SONAR_TOKEN }} \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN" \
             2>&1 | tee sonar.log
+
+      # Special security gate for Omega PRs only.
+      - name: Check Omega vulnerabilities (BLOCKER / CRITICAL)
+        if: github.repository == 'singnet/Omega' && github.event_name == 'pull_request'
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          fail_gate() {
+            local event="$1"
+            local message="$2"
+            local delimiter="SONAR_GATE_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+
+            {
+              echo "event_type=${event}"
+              echo "severity=high"
+              echo "error_text<<${delimiter}"
+              printf '%s\n' "$message"
+              echo "${delimiter}"
+            } >> "$GITHUB_ENV"
+
+            printf '%s\n' "$message"
+            exit 1
+          }
+
+          # Get the trusted project configuration from main,
+          # not from the PR's potentially modified files.
+          if ! git fetch --no-tags origin main; then
+            fail_gate \
+              "sonar_security_gate_error" \
+              "Could not fetch the main branch."
+          fi
+
+          if ! MAIN_CONFIG="$(git show FETCH_HEAD:sonar-project.properties 2>/dev/null)"; then
+            fail_gate \
+              "sonar_security_gate_error" \
+              "Could not read sonar-project.properties from main."
+          fi
+
+          PROJECT_KEY="$(
+            printf '%s\n' "$MAIN_CONFIG" | awk '
+              /^[[:space:]]*#/ { next }
+              /^[[:space:]]*sonar[.]projectKey[[:space:]]*=/ {
+                sub(/^[^=]*=/, "")
+                sub(/[[:space:]]+#.*/, "")
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+                print
+                exit
+              }
+            '
+          )"
+
+          if [[ -z "$PROJECT_KEY" ]]; then
+            fail_gate \
+              "sonar_security_gate_error" \
+              "sonar.projectKey was not found in main/sonar-project.properties."
+          fi
+
+          echo "Checking SonarQube project: $PROJECT_KEY"
+
+          SONAR_HOST_URL="${SONAR_HOST_URL%/}"
+          PAGE_SIZE=500
+          PAGE=1
+          TOTAL=0
+
+          ISSUES_FILE="$(mktemp)"
+          trap 'rm -f "$ISSUES_FILE"' EXIT
+
+          # Fetch all unresolved issues and filter them locally.
+          # This avoids relying on deprecated issue-type filters.
+          while true; do
+            if ! RESPONSE="$(
+              curl --fail-with-body --silent --show-error \
+                --header "Authorization: Bearer ${SONAR_TOKEN}" \
+                --get "${SONAR_HOST_URL}/api/issues/search" \
+                --data-urlencode "componentKeys=${PROJECT_KEY}" \
+                --data-urlencode "resolved=false" \
+                --data-urlencode "ps=${PAGE_SIZE}" \
+                --data-urlencode "p=${PAGE}"
+            )"; then
+              fail_gate \
+                "sonar_security_gate_error" \
+                "Could not retrieve issues from SonarQube API."
+            fi
+
+            if ! TOTAL="$(jq -er '.total | numbers' <<< "$RESPONSE")"; then
+              fail_gate \
+                "sonar_security_gate_error" \
+                "Unexpected response from SonarQube issues API."
+            fi
+
+            jq -r '
+              .issues[]
+              | select(.type == "VULNERABILITY")
+              | select(.severity == "BLOCKER" or .severity == "CRITICAL")
+              | [
+                  .severity,
+                  .component,
+                  ("line " + ((.line // "-") | tostring)),
+                  .rule,
+                  (.message | gsub("[\r\n\t]+"; " "))
+                ]
+              | @tsv
+            ' <<< "$RESPONSE" >> "$ISSUES_FILE"
+
+            if (( PAGE * PAGE_SIZE >= TOTAL )); then
+              break
+            fi
+
+            PAGE=$((PAGE + 1))
+          done
+
+          if [[ -s "$ISSUES_FILE" ]]; then
+            ISSUE_COUNT="$(wc -l < "$ISSUES_FILE" | tr -d ' ')"
+
+            DETAILS="Found ${ISSUE_COUNT} unresolved BLOCKER/CRITICAL vulnerabilities in Omega:
+
+          $(cat "$ISSUES_FILE")"
+
+            fail_gate \
+              "sonar_security_gate_failed" \
+              "$DETAILS"
+          fi
+
+          echo "No unresolved BLOCKER or CRITICAL vulnerabilities found."
+          echo "Omega security gate passed."
 
       - name: Analyze Sonar result
         id: analyze
+        if: always() && (github.repository != 'singnet/Omega' || github.event_name != 'pull_request')
         run: |
           if [ "${{ steps.sonar.outcome }}" != "failure" ]; then
-            echo "event_type=none" >> $GITHUB_ENV
+            echo "event_type=none" >> "$GITHUB_ENV"
             exit 0
           fi
 
           if grep -qi "not authorized" sonar.log || \
              grep -qi "authentication" sonar.log || \
              grep -qi "401" sonar.log; then
-            echo "event_type=sonar_token_expired" >> $GITHUB_ENV
-            echo "severity=high" >> $GITHUB_ENV
+            echo "event_type=sonar_token_expired" >> "$GITHUB_ENV"
+            echo "severity=high" >> "$GITHUB_ENV"
 
           elif grep -qi "QUALITY GATE STATUS: FAILED" sonar.log; then
-            echo "event_type=sonar_quality_gate_failed" >> $GITHUB_ENV
-            echo "severity=medium" >> $GITHUB_ENV
+            echo "event_type=sonar_quality_gate_failed" >> "$GITHUB_ENV"
+            echo "severity=medium" >> "$GITHUB_ENV"
 
           else
-            echo "event_type=sonar_scan_failed" >> $GITHUB_ENV
-            echo "severity=low" >> $GITHUB_ENV
+            echo "event_type=sonar_scan_failed" >> "$GITHUB_ENV"
+            echo "severity=low" >> "$GITHUB_ENV"
           fi
 
-          echo "error_text<<EOF" >> $GITHUB_ENV
-          tail -n 30 sonar.log >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
+          {
+            echo "error_text<<EOF"
+            tail -n 30 sonar.log
+            echo "EOF"
+          } >> "$GITHUB_ENV"
 
       - name: Send Sonar event to OpenSearch
-        if: env.event_type != 'none'
+        if: always() && env.event_type != 'none'
+        env:
+          OPENSEARCH_URL: ${{ secrets.OPENSEARCH_URL }}
+          OPENSEARCH_USER: ${{ secrets.OPENSEARCH_USER }}
+          OPENSEARCH_PASS: ${{ secrets.OPENSEARCH_PASS }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          WORKFLOW: ${{ github.workflow }}
         run: |
+          set -euo pipefail
+
           JSON=$(jq -n \
-            --arg event_type "${{ env.event_type }}" \
-            --arg severity "${{ env.severity }}" \
-            --arg repository "${{ github.repository }}" \
-            --arg branch "${{ github.ref_name }}" \
-            --arg commit_sha "${{ github.sha }}" \
-            --arg workflow "${{ github.workflow }}" \
-            --arg job "${{ github.job }}" \
-            --arg actor "${{ github.actor }}" \
-            --arg error_text "${{ env.error_text }}" \
+            --arg event_type "$event_type" \
+            --arg severity "$severity" \
+            --arg repository "$REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg commit_sha "$COMMIT_SHA" \
+            --arg workflow "$WORKFLOW" \
+            --arg job "sonar" \
+            --arg actor "$ACTOR" \
+            --arg error_text "$error_text" \
             --arg timestamp "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
             '{
               event_type: $event_type,
@@ -123,9 +275,9 @@ jobs:
               error_text: $error_text,
               timestamp: $timestamp
             }')
-      
-          curl -X POST "${{ secrets.OPENSEARCH_URL }}/ci-security-logs/_doc" \
-            -H "Content-Type: application/json" \
-            -u "${{ secrets.OPENSEARCH_USER }}:${{ secrets.OPENSEARCH_PASS }}" \
-            -d "$JSON"
 
+          curl --fail-with-body --silent --show-error \
+            -X POST "${OPENSEARCH_URL%/}/ci-security-logs/_doc" \
+            -H "Content-Type: application/json" \
+            -u "${OPENSEARCH_USER}:${OPENSEARCH_PASS}" \
+            --data-binary "$JSON"
