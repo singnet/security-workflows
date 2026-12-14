@@ -123,7 +123,7 @@ jobs:
                 echo "**Action required:** Check the SonarQube report in the #security channel for details and resolve the reported findings."
               } >> "$GITHUB_STEP_SUMMARY"
           
-              echo "Sonar security gate FAILED. Details sent to internal logging."
+              echo "Sonar security gate FAILED. Details will be forwarded to internal logging."
               exit 1
           }
 
