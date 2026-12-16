@@ -56,6 +56,8 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           OPENSEARCH_URL: ${{ secrets.OPENSEARCH_URL }}
 
+      # Skip scanner for Omega PRs.
+      # Community Build does not support native PR analysis.
       - name: Install Sonar Scanner
         if: github.repository != 'BGI-Foundry/Omega' || github.event_name != 'pull_request'
         run: |
@@ -80,9 +82,11 @@ jobs:
             -Dsonar.token="$SONAR_TOKEN" \
             2>&1 | tee sonar.log
 
-      # Special security gate for Omega PRs only.
+      # Omega PR security check.
+      # TEMPORARY: findings are reported but do not block PRs.
       - name: Check Omega vulnerabilities (BLOCKER / CRITICAL)
-        if: false
+        if: github.repository == 'BGI-Foundry/Omega' && github.event_name == 'pull_request'
+        continue-on-error: true
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -90,45 +94,46 @@ jobs:
           set -euo pipefail
 
           fail_gate() {
-              local event="$1"
-              local message="$2"
-              local delimiter="SONAR_GATE_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-          
-              {
-                echo "event_type=${event}"
-                echo "severity=high"
-                echo "error_text<<${delimiter}"
-                printf '%s\n' "$message"
-                echo "${delimiter}"
-              } >> "$GITHUB_ENV"
-          
-              {
-                echo "## SonarQube Security Gate"
+            local event="$1"
+            local message="$2"
+            local delimiter="SONAR_GATE_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+
+            {
+              echo "event_type=${event}"
+              echo "severity=high"
+              echo "error_text<<${delimiter}"
+              printf '%s\n' "$message"
+              echo "${delimiter}"
+            } >> "$GITHUB_ENV"
+
+            {
+              echo "## SonarQube Security Check"
+              echo ""
+              echo "**Status:** FINDINGS DETECTED — temporarily non-blocking"
+              echo ""
+              echo "**Repository:** ${GITHUB_REPOSITORY}"
+              echo "**Project:** ${PROJECT_KEY:-unknown}"
+              echo ""
+
+              if [[ "$event" == "sonar_security_gate_failed" ]]; then
+                echo "**Reason:** Unresolved BLOCKER / CRITICAL vulnerabilities found."
                 echo ""
-                echo "**Status:** FAILED"
-                echo ""
-                echo "**Repository:** ${GITHUB_REPOSITORY}"
-                echo "**Project:** ${PROJECT_KEY:-unknown}"
-                echo ""
-          
-                if [[ "$event" == "sonar_security_gate_failed" ]]; then
-                  echo "**Reason:** Unresolved BLOCKER / CRITICAL vulnerabilities found."
-                  echo ""
-                  echo "**Findings:** ${ISSUE_COUNT:-unknown}"
-                else
-                  echo "**Reason:** Technical error during SonarQube security check."
-                fi
-          
-                echo ""
-                echo "**Action required:** Check the SonarQube report in the #security channel for details and resolve the reported findings."
-              } >> "$GITHUB_STEP_SUMMARY"
-          
-              echo "Sonar security gate FAILED. Details will be forwarded to internal logging."
-              exit 1
+                echo "**Findings:** ${ISSUE_COUNT:-unknown}"
+              else
+                echo "**Reason:** Technical error during SonarQube security check."
+              fi
+
+              echo ""
+              echo "**Action required:** Check the SonarQube report in the #security channel for details and resolve the reported findings."
+              echo ""
+              echo "**Note:** PR blocking is temporarily disabled."
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            echo "Sonar security check reported findings. PR blocking is temporarily disabled."
+            exit 1
           }
 
-          # Get the trusted project configuration from main,
-          # not from the PR's potentially modified files.
+          # Read trusted project configuration from main.
           if ! git fetch --no-tags origin main; then
             fail_gate \
               "sonar_security_gate_error" \
@@ -170,8 +175,7 @@ jobs:
           ISSUES_FILE="$(mktemp)"
           trap 'rm -f "$ISSUES_FILE"' EXIT
 
-          # Fetch all unresolved issues and filter them locally.
-          # This avoids relying on deprecated issue-type filters.
+          # Fetch unresolved issues and filter BLOCKER / CRITICAL vulnerabilities.
           while true; do
             if ! RESPONSE="$(
               curl --fail-with-body --silent --show-error \
@@ -227,10 +231,10 @@ jobs:
           fi
 
           echo "No unresolved BLOCKER or CRITICAL vulnerabilities found."
-          echo "Omega security gate passed."
-          
+          echo "Omega security check passed."
+
           {
-            echo "## SonarQube Security Gate"
+            echo "## SonarQube Security Check"
             echo ""
             echo "**Status:** PASSED"
             echo ""
@@ -272,6 +276,7 @@ jobs:
 
       - name: Send Sonar event to OpenSearch
         if: always() && env.event_type != 'none'
+        continue-on-error: ${{ github.repository == 'BGI-Foundry/Omega' && github.event_name == 'pull_request' }}
         env:
           OPENSEARCH_URL: ${{ secrets.OPENSEARCH_URL }}
           OPENSEARCH_USER: ${{ secrets.OPENSEARCH_USER }}
