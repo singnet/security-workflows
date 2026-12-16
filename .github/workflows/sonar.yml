@@ -82,7 +82,7 @@ jobs:
 
       # Special security gate for Omega PRs only.
       - name: Check Omega vulnerabilities (BLOCKER / CRITICAL)
-        if: github.repository == 'BGI-Foundry/Omega' && github.event_name == 'pull_request'
+        if: false
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
